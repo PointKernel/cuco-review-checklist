@@ -1,6 +1,6 @@
 # cudax::cuco PR review checklist (distilled from NVIDIA/cccl review history)
 
-Last updated: **2026-11-13**.
+Last updated: **2026-11-16**.
 
 Source: review history of cuco-related NVIDIA/cccl PRs: hashers,
 HyperLogLog, bloom_filter, fixed_capacity_map/set, atomics, infra. Items marked **(recurring)**
@@ -290,6 +290,13 @@ rule. Where a convention changed, the current rule is stated.
   `cuda::atomic_ref`. Sub-word CAS operates on the whole aligned 32-bit word, so the word must be
   addressable; there is no 16-byte path yet (tracked in #12389). A lightweight libcu++ facility
   for CUB/Thrust remains the preferred long-term home.
+- Inline PTX: call the `cuda::ptx::` wrappers (`<cuda/__ptx/instructions/ld.h>`,
+  `::cuda::ptx::ld(::cuda::ptx::space_global, ptr)`) instead of writing raw `asm("...")`
+  statements, for readability; the wrapper emits the same non-volatile PTX with a memory clobber.
+  `cuda::ptx::ld` loads from global memory only: check
+  `::cuda::device::is_address_from(ptr, address_space::global)` on the original pointer (the
+  check does not fold on a pointer rebuilt from `uintptr_t` arithmetic) and keep a path for
+  shared-memory storage. (#12643)
 
 ## 8. Types, templates, expressions
 
