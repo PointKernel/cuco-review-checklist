@@ -23,14 +23,16 @@ rule. Where a convention changed, the current rule is stated.
   helpers, not `__host__ __device__`. (#10218, #10740, #10695)
 - Mark `= default` special members `_CCCL_HIDE_FROM_ABI`. (#9720, #11345)
 - Attributes go first: `[[nodiscard]] _CCCL_HOST_DEVICE_API ...`. (#4898, #5400)
-- Internal type aliases carry `_CCCL_NODEBUG` between the name and `=`:
-  `using __block_reduce _CCCL_NODEBUG = CUB_NS_QUALIFIER::BlockReduce<…>;`. This covers every
-  `__ugly` / `_Ugly` alias at namespace, class and function scope, every function-local alias
-  (kernels included) and `type` in trait structs; public member aliases (`key_type`, `hasher`)
-  stay plain. Apply it to every alias the PR adds, not only the one a reviewer marks. Check with
-  grep: `cccl-nodebug-on-aliases` skips function-local aliases, and the local tidy targets pass
+- Type aliases with a reserved name (`__ugly`, `_Ugly`) carry `_CCCL_NODEBUG` between the name
+  and `=`: `using __block_reduce _CCCL_NODEBUG = CUB_NS_QUALIFIER::BlockReduce<…>;`.
+  `cccl-nodebug-on-aliases` requires it at namespace and class scope and on `type` in trait
+  structs. It exempts function-local aliases; a reviewer asked for those too, so annotate the
+  reserved-name ones in kernels and other functions as well. Aliases with public names
+  (`key_type`, `hasher`, a local `mapped_type`) stay plain. Apply it to every alias the PR adds,
+  not only the one a reviewer marks, and check with grep: the local tidy targets pass
   `cudax/include` as `-isystem`, so they report nothing in cuco headers.
-  ([#12645 review](https://github.com/NVIDIA/cccl/pull/12645#discussion_r4790467110), #12964)
+  ([#12645 review](https://github.com/NVIDIA/cccl/pull/12645#discussion_r4790467110), #12353,
+  #12964)
 - **(recurring)** `[[nodiscard]]` on every getter, pure computation, factory and call operator with
   a non-void return. (#4898, #5400, #6666 x many, #10757)
 - Host-only owning classes (anything holding a `cuda::buffer`): declare the destructor explicitly
