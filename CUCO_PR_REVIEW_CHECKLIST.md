@@ -1,6 +1,6 @@
 # cudax::cuco PR review checklist (distilled from NVIDIA/cccl review history)
 
-Last updated: **2026-11-16**.
+Last updated: **2026-12-03**.
 
 Source: review history of cuco-related NVIDIA/cccl PRs: hashers,
 HyperLogLog, bloom_filter, fixed_capacity_map/set, atomics, infra. Items marked **(recurring)**
@@ -23,6 +23,14 @@ rule. Where a convention changed, the current rule is stated.
   helpers, not `__host__ __device__`. (#10218, #10740, #10695)
 - Mark `= default` special members `_CCCL_HIDE_FROM_ABI`. (#9720, #11345)
 - Attributes go first: `[[nodiscard]] _CCCL_HOST_DEVICE_API ...`. (#4898, #5400)
+- Internal type aliases carry `_CCCL_NODEBUG` between the name and `=`:
+  `using __block_reduce _CCCL_NODEBUG = CUB_NS_QUALIFIER::BlockReduce<…>;`. This covers every
+  `__ugly` / `_Ugly` alias at namespace, class and function scope, every function-local alias
+  (kernels included) and `type` in trait structs; public member aliases (`key_type`, `hasher`)
+  stay plain. Apply it to every alias the PR adds, not only the one a reviewer marks. Check with
+  grep: `cccl-nodebug-on-aliases` skips function-local aliases, and the local tidy targets pass
+  `cudax/include` as `-isystem`, so they report nothing in cuco headers.
+  ([#12645 review](https://github.com/NVIDIA/cccl/pull/12645#discussion_r4790467110), #12964)
 - **(recurring)** `[[nodiscard]]` on every getter, pure computation, factory and call operator with
   a non-void return. (#4898, #5400, #6666 x many, #10757)
 - Host-only owning classes (anything holding a `cuda::buffer`): declare the destructor explicitly
@@ -304,14 +312,18 @@ rule. Where a convention changed, the current rule is stated.
   `dynamic_extent`, `rotl`, `bit_cast`, `as_bytes`, `countl_zero/one`, `to_address`,
   `midpoint`, `binary_search`, `numbers::ln2`, `cuda::bitmask`, `cuda::is_power_of_two`,
   `cuda::ceil_div`, `round_down`, `in_range`, `is_bitwise_comparable`, `__tuple_like`,
-  `add_overflow`, `copy_bytes`, `log2`. (#4898, #6666, #7705, #10558, #10740)
+  `add_overflow`, `copy_bytes`, `log2`, and `::cuda::bit_ffs` (`<cuda/__bit/bit_ffs.h>`) in place
+  of the CUDA `__ffs` builtin on a `ballot` mask (it forwards to `::__ffs` on device: identical
+  SASS). (#4898, #6666, #7705, #10558, #10740, #12355)
 - But don't blindly replace specialized code: constant-size `cuda::std::memcmp` lowers to
   byte compares; keep 4/8-byte word-compare specializations via `bit_cast` and document why.
   (#7705)
 - **(recurring)** Explicitly sized integers (`::cuda::std::int32_t`, `uint64_t`) used consistently;
   never mix `int` and `int32_t` in one component. Loop counters/small constants `int`/`uint32_t`,
   not `size_t`, except where `sizeof` produces them. Size-like template params are `int`.
-  (#4898, #5400, #6666, #8855, #8857, #7705)
+  Initialize a local index or counter with a plain literal (`auto __intra_bucket_index = 0;`),
+  not a braced sized type (`::cuda::std::int32_t{0}`).
+  (#4898, #5400, #6666, #8855, #8857, #7705, #12355)
 - `cuda::std::byte` for raw bytes, not `uint8_t` ("an 8-bit integer, not memory"). (#4898)
 - `bit_cast` (not `static_cast`/`reinterpret_cast`) for reinterpretation; assemble 128-bit results
   with `bit_cast<__uint128_t>`; use the global `__uint128_t` builtin (there is no
@@ -358,7 +370,9 @@ rule. Where a convention changed, the current rule is stated.
 - Initialize test/benchmark members and hash accumulator arrays directly. Preserve xxHash's
   seed/prime values and unsigned arithmetic when replacing element-by-element assignment with
   aggregate initialization; check generated code when initialization touches a hot path.
-  (#11629)
+  Keep one initializer style per struct: an arithmetic member takes `= 0` like its neighbours
+  (`int num_present = 0;`), and `{}` stays on pointers and generic `Key` members.
+  (#11629, #12355)
 - `cuda::is_trivially_copyable_v`, not `cuda::std::…`, as the memcpy precondition (handles `__half2`).
   (#10688)
 - Rebuilt refs (`make_copy`, `rebind_*`) thread ALL state (erased-key sentinel, probing scheme via its
