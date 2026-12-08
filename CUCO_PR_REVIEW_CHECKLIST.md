@@ -493,10 +493,16 @@ rule. Where a convention changed, the current rule is stated.
   `Key sentinel{}`, which nvcc + MSVC rejects. A key with a default member initializer does not
   catch it. Prove the test by compiling it against the reverted line.
   ([#12355 review](https://github.com/NVIDIA/cccl/pull/12355#discussion_r4840498118))
+- **Build time is a review criterion.** A test or benchmark file that a PR adds or grows must
+  not compile longer than the slowest cuco translation unit on `main`, and a PR lowers that
+  maximum where it can. Measure the file alone with the tree's own compile command plus
+  `--time` (all architectures) and report the time in the PR. Long test or benchmark builds are
+  not acceptable.
 - One test file per API (`test_<api>.cu`) with shared helpers in `test_common.cuh`; never one
   file for all host APIs. `cicc` for compute_100 and newer slows down faster than the kernel
-  count of a translation unit (481 kernels: 700-800 s against about 100 s for compute_90).
-  (#13062)
+  count of a translation unit (481 kernels: 700-800 s against about 100 s for compute_90), so
+  keep the kernels per file low: split a wide type matrix across files, and do not instantiate
+  the same kernel for more iterator, functor or key types than the checks need. (#13062)
 - Compile-time constraints get compile-fail tests (`cudax_add_cuco_fail_test`) plus positive
   instantiations; drop test configurations the test cannot actually validate. (#10025, #10740)
 - Stencil/predicate tests must distinguish `pred(stencil[i])` from `pred(first[i])`. (#10757)
@@ -534,7 +540,8 @@ rule. Where a convention changed, the current rule is stated.
 ## 12. Benchmarks
 
 - Benchmarks are library users: no `detail`/`__` APIs, relative helper includes, no Doxygen,
-  `cuda::std` integer types. (#5558, #9748, #10740)
+  `cuda::std` integer types. The build-time rule of §11 applies to benchmark files as well.
+  (#5558, #9748, #10740)
 - Post before/after comparisons with hardware, CUDA version, workload, hit rate, medians of
   N runs, per-config tables and geomean (e.g. "RTX PRO 6000, CUDA 13.3, 20M int32 keys, 90%
   occupancy, 1.036x geomean"); new fast paths and dropped optimizations need numbers before merge.
