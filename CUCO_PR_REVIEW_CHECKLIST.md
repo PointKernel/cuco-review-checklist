@@ -1,6 +1,6 @@
 # cudax::cuco PR review checklist (distilled from NVIDIA/cccl review history)
 
-Last updated: **2026-12-03**.
+Last updated: **2026-12-08**.
 
 Source: review history of cuco-related NVIDIA/cccl PRs: hashers,
 HyperLogLog, bloom_filter, fixed_capacity_map/set, atomics, infra. Items marked **(recurring)**
@@ -169,9 +169,13 @@ rule. Where a convention changed, the current rule is stated.
 - **(recurring)** Check every raw `<<<>>>` launch with `_CCCL_TRY_RUNTIME_API(::cudaGetLastError,…)`
   — or better, don't raw-launch at all (see §7). Adding checks to previously unchecked paths must
   come with removing `noexcept` in the same PR. (#10693, #10740, #10888)
-- Bad user arguments: `_CCCL_THROW(::std::invalid_argument, "msg")`; `__throw_cuda_error` is for
-  CUDA failures only. Don't `_CCCL_ASSERT` right before throwing the same condition. Document
-  `@throws` on the public API, not only the impl. (#6666, #7705, #10888)
+- Bad user arguments: `_CCCL_THROW_STD(invalid_argument, "msg")`; `__throw_cuda_error` is for
+  CUDA failures only. The macro only works for types the MSVC standard library has a shortcut
+  for (`invalid_argument`, `out_of_range`, `length_error`, `overflow_error`, `runtime_error`,
+  `bad_alloc`); `_CCCL_THROW_STD(logic_error, …)` failed all six MSVC builds. cuco throws
+  `invalid_argument` and documents and tests it as `std::logic_error`, its base. Don't
+  `_CCCL_ASSERT` right before throwing the same condition. Document `@throws` on the public API,
+  not only the impl. (#6666, #7705, #10888, #13067 CI)
 - `_CCCL_ASSERT` preconditions with both lower and upper bounds (`cuda::in_range`); device code
   that can't throw must at least assert (it traps, not UB). Add it the first time, not the third.
   (#6666 x3)
@@ -257,6 +261,12 @@ rule. Where a convention changed, the current rule is stated.
   shuffle indices, then form pointers (never form a pointer from an invalid index). Measure before
   adopting `static_for` in probing loops (was neutral to 3.8% slower). (#4898, #5400, #6666,
   #9868)
+- In cooperative code, shuffle the slot index and form the pointer from the storage base
+  afterwards (`__storage_ref.data() + __group.shfl(__slot_index, __src_lane)`). A shuffled
+  pointer is no longer known to address global memory, so the read becomes a generic `LD` instead
+  of `LDG` (16 of 16 find kernels). Sibling functions use one approach (`find` follows
+  `insert_and_find`) unless a benchmark shows a difference.
+  ([#12355 review](https://github.com/NVIDIA/cccl/pull/12355#discussion_r4840498133))
 - Hash-to-index: narrow the hash to the unsigned size type BEFORE `%`, or a 128-bit hasher does a
   128-bit remainder (152 vs 128 instructions, 22 vs 18 regs). Use `cuda::fast_mod_div` only for
   dynamic extent, precomputed once at construction. Containers fix the extent to `size_t`, so
@@ -266,7 +276,12 @@ rule. Where a convention changed, the current rule is stated.
   kernels, not an isolated SASS count. (#7705, #11449, #12360)
 - Shared memory: init smem atomics with `.store(0)`; no `__shared__ T buf[N]` with non-trivial `T`
   (Clang CUDA rejects it) — use `::cuda::__uninitialized_array`; objects in raw smem storage need
-  an explicit destroy plus a group sync before rank 0 destroys them. (#6666, #10688, #10693)
+  an explicit destroy plus a group sync before rank 0 destroys them. The bulk find staging
+  buffer is `::cuda::__uninitialized<T[N]>`. A build does not catch a change back to a plain
+  `__shared__` array: nvcc 12.0 and 13.0 accept a constexpr default constructor silently, and a
+  non-constexpr one only gets warning #20054-D, which the tests do not see because
+  `cudax/include` is a system include. A test has to catch it (§11). (#6666, #10688, #10693,
+  [#12355 review](https://github.com/NVIDIA/cccl/pull/12355#discussion_r4840498118))
 - Distinguish trivial copying from trivial default construction in shared output staging.
   #11340 uses `cuda::__uninitialized_array` with explicit construction to support trivially
   copyable mapped types whose default constructor is nontrivial; preserve that case when
@@ -316,7 +331,10 @@ rule. Where a convention changed, the current rule is stated.
   `cuda::ceil_div`, `round_down`, `in_range`, `is_bitwise_comparable`, `__tuple_like`,
   `add_overflow`, `copy_bytes`, `log2`, and `::cuda::bit_ffs` (`<cuda/__bit/bit_ffs.h>`) in place
   of the CUDA `__ffs` builtin on a `ballot` mask (it forwards to `::__ffs` on device: identical
-  SASS). (#4898, #6666, #7705, #10558, #10740, #12355)
+  SASS). In device code, use `::cuda::std` algorithms (`::cuda::std::reduce`) rather than
+  `::thrust::reduce(::thrust::seq, …)`, as upstream cuCollections does. (#4898, #6666, #7705,
+  #10558, #10740, #12355,
+  [#12645 review](https://github.com/NVIDIA/cccl/pull/12645#discussion_r4792980078))
 - But don't blindly replace specialized code: constant-size `cuda::std::memcmp` lowers to
   byte compares; keep 4/8-byte word-compare specializations via `bit_cast` and document why.
   (#7705)
@@ -381,7 +399,8 @@ rule. Where a convention changed, the current rule is stated.
   own rebind) and mirror the erased-key dispatch in `fixed_capacity_map::ref()`. (#7705, #10695)
 - `const` accessors never cast away const; no reference returns from value accessors;
   `const` on every unmodified local and parameter, consistent const placement per file.
-  (#6666, #7705, #10558, #10695)
+  clang-tidy `misc-const-correctness` runs on tests with warnings as errors: a container that
+  is only queried is declared `const`. (#6666, #7705, #10558, #10695, #12355 CI)
 - Prefer `&&`/`||` to `and`/`or`; `struct` bases need no `public`. (#6666, #7705)
 - No CRTP with exactly one implementation; PImpl via `unique_ptr` acceptable for hiding heavy impl
   headers if justified. (#6666, #7705)
@@ -435,9 +454,19 @@ rule. Where a convention changed, the current rule is stated.
 - Document invalidation semantics (rehash invalidates `ref()` and `data()`), side effects of helpers,
   hashing over object representation / non-cryptographic nature, and any intentional accuracy
   degradation (or `static_assert` against it). (#9748, #10621, #10693, #10740)
+- Every `*_if` API documents the same predicate contract. `find_if`, `contains_if` and
+  `insert_if` (sync and async, set and map) state
+  `@pre __pred returns the same result for the same stencil value`, because the kernels evaluate
+  it in every lane of a group. Those with an output also state
+  `@pre the stencil range does not overlap the output range`: an in-place
+  `contains_if(keys, flags, pred, flags)` lets lanes disagree. When a PR adds the contract to one
+  API, add it to the siblings or file the follow-up.
+  ([#12355 review](https://github.com/NVIDIA/cccl/pull/12355#discussion_r4840498107), #13092)
 - `//!` Doxygen style in headers; plain `//` comments in benchmarks; no `// Review:` scratch notes
-  inside `//!` blocks; why-comments on non-obvious optimizations so they survive migration.
-  (#4898, #5558, #9720, #10740)
+  inside `//!` blocks; why-comments on non-obvious optimizations so they survive migration. A
+  why-comment describes the code as it is and compares with the current alternative, not with
+  code the PR removes. (#4898, #5558, #9720, #10740,
+  [#12355 review](https://github.com/NVIDIA/cccl/pull/12355#discussion_r4840498133))
 - When a default changes (`linear_probing<1>` -> `<4>`), update every mention and flag it breaking;
   update terminology when concepts change (CG -> groups). (#9748, #9877)
 
@@ -457,6 +486,17 @@ rule. Where a convention changed, the current rule is stated.
   device merge, source unchanged after merge, callback cannot mutate slots, scalar-path mutable
   callback, repeated cooperative calls in one kernel, both thread scopes and both extents.
   (#10217, #10218, #10688, #11095, #11399)
+- A fix keeps a test that fails without it; when a regression test is removed, replace it in
+  the same PR. For a shared staging buffer, use a key without a default constructor and query an
+  empty set (`find`, `find_if`, `cg_size == 1`). Do not insert: GCC before 11 cannot insert such
+  a key (the `bit_cast` fallback needs a default constructor). Avoid helpers with
+  `Key sentinel{}`, which nvcc + MSVC rejects. A key with a default member initializer does not
+  catch it. Prove the test by compiling it against the reverted line.
+  ([#12355 review](https://github.com/NVIDIA/cccl/pull/12355#discussion_r4840498118))
+- One test file per API (`test_<api>.cu`) with shared helpers in `test_common.cuh`; never one
+  file for all host APIs. `cicc` for compute_100 and newer slows down faster than the kernel
+  count of a translation unit (481 kernels: 700-800 s against about 100 s for compute_90).
+  (#13062)
 - Compile-time constraints get compile-fail tests (`cudax_add_cuco_fail_test`) plus positive
   instantiations; drop test configurations the test cannot actually validate. (#10025, #10740)
 - Stencil/predicate tests must distinguish `pred(stencil[i])` from `pred(first[i])`. (#10757)
@@ -511,8 +551,11 @@ rule. Where a convention changed, the current rule is stated.
 
 - Test registration per directory: `cudax/test/cuco/<component>/CMakeLists.txt` +
   `add_subdirectory`, never in the top-level `cudax/test/CMakeLists.txt`; target names are
-  dot-hierarchical (`cuco.fixed_capacity_map.insert_and_contains`). (#9738, #10694/#10695,
-  #10740, #10794)
+  dot-hierarchical (`cuco.fixed_capacity_map.insert_and_contains`). Register tests with a glob
+  over `test_*.cu` (`CONFIGURE_DEPENDS`) and derive the target name from the file name
+  (`test_<api>.cu` -> `cuco.<component>.<api>`), instead of one hand-written block per file.
+  Compile-fail tests (`*_fail.cu`) keep their own registration. (#9738, #10694/#10695, #10740,
+  #10794, [#13062 review](https://github.com/NVIDIA/cccl/pull/13062#discussion_r4837462241))
 - Check the effective clang-tidy configuration of generated header-test translation units.
   A config beside a header may not apply to a generated `.cpp` in the build tree; do not drop
   existing checks while adding a local override. #11400 landed header cleanups with its proposed
@@ -525,6 +568,9 @@ rule. Where a convention changed, the current rule is stated.
 - **(recurring)** Sync with upstream cuCollections fixes while migrating (HLL Spark parity #792,
   `register_mask` #779, bloom `contains` layout #842, index-generation fixes). (#6666, #8857,
   #10740, #11449)
+- Keep the diff to the change: no unrelated reordering or reformatting (an import reorder in
+  `benchmarks/scripts/compare.py` was questioned).
+  ([#12645 review](https://github.com/NVIDIA/cccl/pull/12645#discussion_r4792346041))
 - Keep "promote/make public" and rename PRs behaviour-preserving; refactors ride separately.
   Big migrations get a guidelines pass: when a reviewer says "applies throughout", propagate
   everywhere before re-requesting review (several items needed 2-3 rounds). (#4898, #6666, #10621)
