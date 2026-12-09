@@ -497,7 +497,17 @@ rule. Where a convention changed, the current rule is stated.
   not compile longer than the slowest cuco translation unit on `main`, and a PR lowers that
   maximum where it can. Measure the file alone with the tree's own compile command plus
   `--time` (all architectures) and report the time in the PR. Long test or benchmark builds are
-  not acceptable.
+  not acceptable. Measured 2026-12-08 (CUDA 13.0, GCC 11, six architectures): the slowest file
+  on `main` is `fixed_capacity_map/test_insert_and_find.cu` at about 380 s; #13105 lowers the
+  maximum to about 53 s. Target: 60 s per translation unit.
+- A file above the target is compiled in parts: a `// %PARAM% TEST_KEY_TYPE key 0:1:2:3` comment
+  and `c2h::get<TEST_KEY_TYPE, all_key_types>` select one slice of the type matrix per compile,
+  `cudax_add_cuco_tests(<component>)` registers one test per variant, and tests that do not
+  depend on the split axis go inside `#if TEST_KEY_TYPE == 0`. Check that the assertions and test
+  cases of the parts add up to the unsplit binary's. The cost comes from device assertions
+  (`CCCL_ENABLE_ASSERTIONS`, on for tests, off for benchmarks): one file takes 52 s without them
+  and 274 s with them. Explicit instantiation in a shared file, `__noinline__` and choosing the
+  insert variant on the host were measured and do not help. (#13105, #13067)
 - One test file per API (`test_<api>.cu`) with shared helpers in `test_common.cuh`; never one
   file for all host APIs. `cicc` for compute_100 and newer slows down faster than the kernel
   count of a translation unit (481 kernels: 700-800 s against about 100 s for compute_90), so
